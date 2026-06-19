@@ -8,8 +8,13 @@
 
 #include "Assert.h"
 
+#if defined(__linux__)
 #include <sched.h>
 #include <numa.h>
+#define ULTRA_HAS_NUMA 1
+#else
+#define ULTRA_HAS_NUMA 0
+#endif
 
 #include <omp.h>
 
@@ -49,10 +54,12 @@ public:
 
     inline void pinThread(const size_t threadId) {
         Assert(threadId < threadToLogicalCpu.size(), "Invalid thread ID " << threadId << "!");
+#if defined(__linux__)
         cpu_set_t mask;
         CPU_ZERO(&mask);
         CPU_SET(threadToLogicalCpu[threadId], &mask);
         sched_setaffinity(0, sizeof(mask), &mask);
+#endif
     }
 
 protected:
@@ -61,6 +68,7 @@ protected:
         const int width = ceil(log10(double(numLogicalCpus)));
         for (size_t n = 0; n < numNumaNodes; ++n) {
             std::cout << "Node " << n << ": " << std::flush;
+#if ULTRA_HAS_NUMA
             bitmask *bmp = numa_allocate_cpumask();
             numa_node_to_cpus(n, bmp);
             for (size_t l = 0; l < numLogicalCpus; ++l) {
@@ -70,6 +78,12 @@ protected:
                 }
             }
             numa_free_cpumask(bmp);
+#else
+            for (size_t l = 0; l < numLogicalCpus; ++l) {
+                numaNodeToLogicalCpus[n].push_back(l);
+                std::cout << std::setw(width) << std::right << l << " " << std::flush;
+            }
+#endif
             std::cout << std::endl;
         }
         if (verbose) std::cout << "Distributing threads according to strategy: " << strategy << std::endl;
@@ -77,7 +91,11 @@ protected:
         if (strategy == "F") distributeFill();
         numNumaNodesUsed = 0;
         for (size_t threadId = 0; threadId < numThreads; ++threadId) {
+#if ULTRA_HAS_NUMA
             threadToNumaNode[threadId] = numa_node_of_cpu(threadToLogicalCpu[threadId]);
+#else
+            threadToNumaNode[threadId] = 0;
+#endif
             numNumaNodesUsed = std::max(numNumaNodesUsed, threadToNumaNode[threadId]);
         }
         numNumaNodesUsed++;
@@ -135,10 +153,14 @@ private:
 };
 
 inline void pinThreadToCoreId(const size_t coreId) noexcept {
+#if defined(__linux__)
     cpu_set_t mask;
     CPU_ZERO(&mask);
     CPU_SET(coreId, &mask);
     sched_setaffinity(0, sizeof(mask), &mask);
+#else
+    (void)coreId;
+#endif
 }
 
 inline size_t numberOfCores() noexcept {

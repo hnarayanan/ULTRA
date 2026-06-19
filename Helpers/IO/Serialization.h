@@ -228,6 +228,7 @@ namespace IO {
             checkStream(is);
             std::string type;
             deserialize(type);
+            type = String::replaceAll(String::replaceAll(type, "__1::", ""), "__cxx11::", "");
             Ensure(type == Meta::type<T>(), "Trying to deserialize an std::vector<" << Meta::type<T>() << "> from a file that contains an std::vector<" << type << ">!");
             decltype(vectorObject.size()) size = 0;
             deserialize(size);
@@ -252,6 +253,7 @@ namespace IO {
             checkStream(is);
             std::string type;
             deserialize(type);
+            type = String::replaceAll(String::replaceAll(type, "__1::", ""), "__cxx11::", "");
             Ensure(type == Meta::type<T>(), "Trying to deserialize an std::array<" << Meta::type<T>() << "> from a file that contains an std::array<" << type << ">!");
             decltype(arrayObject.size()) size = 0;
             deserialize(size);

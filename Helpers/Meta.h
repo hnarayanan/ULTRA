@@ -5,7 +5,9 @@
 #include <type_traits>
 #include <iostream>
 #include <typeinfo>
+#if defined(__x86_64__) || defined(__i386__)
 #include <emmintrin.h>
+#endif
 #include <concepts>
 
 #include <cstdlib>
@@ -114,6 +116,9 @@ namespace Meta {
             typeID = typeID.substr(9, typeID.size() - 10);
             typeID = String::replaceAll(typeID, "> ", ">");
             typeID = String::replaceAll(typeID, "::__debug::", "::");
+            // Strip the stdlib inline namespace so type tags match across libc++/libstdc++.
+            typeID = String::replaceAll(typeID, "__1::", "");
+            typeID = String::replaceAll(typeID, "__cxx11::", "");
             size_t i = String::firstIndexOf(typeID, ", std::allocator<");
             while (i < typeID.size()) {
                 int parenthesisCount = 1;

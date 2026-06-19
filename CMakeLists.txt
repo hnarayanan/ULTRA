@@ -4,7 +4,7 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} ${PROJECT_SOURCE_DIR}/cmake)
 
 #Compiler settings
 set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_FLAGS "-pipe -march=native -Wfatal-errors")
+set(CMAKE_CXX_FLAGS "-pipe -march=native -Wfatal-errors -Wno-missing-template-arg-list-after-template-kw")
 set(CMAKE_CXX_FLAGS_DEBUG "-rdynamic -Werror -Wpedantic -pedantic-errors -Wall -Wextra -Wparentheses -D_GLIBCXX_DEBUG -g -fno-omit-frame-pointer -O0")
 set(CMAKE_CXX_FLAGS_RELEASE "-ffast-math -DNDEBUG -O3")
 

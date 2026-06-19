@@ -48,6 +48,7 @@ template<typename T>
 inline void suppressUnusedParameterWarning(const T&) noexcept {}
 
 inline int branchlessConditional(const bool predicate, const int ifTrue, const int ifFalse) noexcept {
+#if defined(__x86_64__) || defined(__i386__)
     int result = 0;
     __asm__ __volatile__(
         "mov    %[ifTrue], %[result]\n\t"
@@ -57,4 +58,7 @@ inline int branchlessConditional(const bool predicate, const int ifTrue, const i
         : [predicate] "r" (predicate), [ifTrue] "r" (ifTrue), [ifFalse] "r" (ifFalse)
         : "cc");
     return result;
+#else
+    return predicate ? ifTrue : ifFalse;
+#endif
 }
