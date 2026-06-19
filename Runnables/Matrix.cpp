@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -32,6 +33,28 @@ struct Destination {
     double longitude;
 };
 
+// A points file is one `id,lat,lon` per line (no header).
+inline std::vector<Destination> readPoints(const std::string& path) {
+    std::vector<Destination> points;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        const std::vector<std::string> f = String::split(line, ',');
+        points.push_back({f[0], std::stod(f[1]), std::stod(f[2])});
+    }
+    return points;
+}
+
+// Linear-interpolated percentile over per-departure travel times (minutes).
+inline int percentile(std::vector<int>& xs, const double p) {
+    std::sort(xs.begin(), xs.end());
+    const double idx = p / 100.0 * (xs.size() - 1);
+    const size_t lo = size_t(idx);
+    const size_t hi = std::min(lo + 1, xs.size() - 1);
+    return int(xs[lo] + (idx - lo) * (xs[hi] - xs[lo]) + 0.5);
+}
+
 // One-to-many UP-RAPTOR from one source (a stop id, or -lat/-lon snapped to the
 // nearest vertex): reachability bands over all stops, and — with -dests
 // "Name@lat,lon;..." — door-to-door travel time to each named destination.
@@ -59,6 +82,52 @@ int main(int argc, char** argv) {
         }
         return {vertex, best / 100000.0};
     };
+
+    // Matrix mode: every origin × every destination → CSV of percentile
+    // travel times (minutes), departures sampled across a window. This is the
+    // seam the `commute-time-to-anchor` aggregator drives via UltraClient.
+    if (clp.isSet("originsFile") && clp.isSet("destsFile")) {
+        const std::vector<Destination> origins = readPoints(clp.value<std::string>("originsFile"));
+        const std::vector<Destination> destinations = readPoints(clp.value<std::string>("destsFile"));
+        std::vector<Vertex> destVertex;
+        destVertex.reserve(destinations.size());
+        for (const Destination& d : destinations)
+            destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
+
+        IndexedSet<false, Vertex> targets(Construct::Complete, ch.numVertices());
+        RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
+
+        const int departure = clp.value<int>("departure", 8 * 3600);
+        const int window = clp.value<int>("window", 0);
+        const int samples = std::max(1, clp.value<int>("samples", 1));
+
+        std::ofstream out(clp.value<std::string>("out"));
+        out << "from_id,to_id,travel_time_p25,travel_time_p50,travel_time_p75\n";
+        for (const Destination& origin : origins) {
+            const Vertex source = Vertex(snap(origin.latitude, origin.longitude).first);
+            std::vector<std::vector<int>> minutes(destinations.size());
+            for (int s = 0; s < samples; ++s) {
+                const int dep = departure + (samples > 1 ? s * window / (samples - 1) : 0);
+                matrix.run(source, dep);
+                for (size_t j = 0; j < destVertex.size(); ++j) {
+                    const int arrival = matrix.getEarliestArrivalTime(destVertex[j]);
+                    if (arrival < never) minutes[j].push_back((arrival - dep) / 60);
+                }
+            }
+            for (size_t j = 0; j < destinations.size(); ++j) {
+                out << origin.name << "," << destinations[j].name << ",";
+                if (minutes[j].empty()) {
+                    out << ",,\n";  // unreachable → empty percentile cells (NaN)
+                } else {
+                    out << percentile(minutes[j], 25) << "," << percentile(minutes[j], 50)
+                        << "," << percentile(minutes[j], 75) << "\n";
+                }
+            }
+        }
+        std::cout << "wrote matrix: " << origins.size() << " origins x "
+                  << destinations.size() << " destinations" << std::endl;
+        return 0;
+    }
 
     std::vector<Destination> dests;
     if (clp.isSet("dests")) {
