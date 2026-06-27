@@ -1,11 +1,13 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../DataStructures/Container/IndexedSet.h"
+#include "../DataStructures/Geometry/CoordinateTree.h"
 #include "../DataStructures/Geometry/Point.h"
 #include "../DataStructures/Graph/Graph.h"
 #include "../DataStructures/RAPTOR/Data.h"
@@ -69,19 +71,69 @@ int main(int argc, char** argv) {
     const TransferGraph dijkstraGraph(clp.value<std::string>("dijkstra"));
     const CH::CH ch(clp.value<std::string>("ch"));
 
-    // Nearest network vertex to a coordinate, with the snap distance in km.
+    // Nearest network vertex to a coordinate, via a k-d tree over the graph's
+    // coordinates — O(log V) per snap instead of brute force, so a full
+    // 38k-destination matrix snaps in a blink rather than minutes.
+    std::vector<Geometry::Point> coordinates;
+    coordinates.reserve(dijkstraGraph.numVertices());
+    for (size_t v = 0; v < dijkstraGraph.numVertices(); ++v)
+        coordinates.push_back(dijkstraGraph[Coordinates][Vertex(v)]);
+    const CoordinateTree<> tree(coordinates);
     const auto snap = [&](const double lat, const double lon) -> std::pair<int, double> {
         Geometry::Point q;
         q.latitude = lat;
         q.longitude = lon;
-        double best = -1.0;
-        int vertex = 0;
-        for (size_t v = 0; v < dijkstraGraph.numVertices(); ++v) {
-            const double d = Geometry::geoDistanceInCM(q, dijkstraGraph[Coordinates][Vertex(v)]);
-            if (best < 0.0 || d < best) { best = d; vertex = int(v); }
-        }
-        return {vertex, best / 100000.0};
+        const Vertex vertex = tree.getNearestNeighbor(q);
+        const double km = Geometry::geoDistanceInCM(q, dijkstraGraph[Coordinates][vertex]) / 100000.0;
+        return {int(vertex), km};
     };
+
+    // Serve mode: load + snap the destination set and build the matrix once,
+    // then answer one origin per stdin line. Query:
+    // "<lat> <lon> <departure_sec> <window_sec> <maxtime_min>"; reply:
+    // "<dest_id> <minutes>" per destination within maxtime, then a lone ".".
+    // Empty line or "quit" exits.
+    if (clp.isSet("serve")) {
+        const std::vector<Destination> destinations = readPoints(clp.value<std::string>("destsFile"));
+        std::vector<Vertex> destVertex;
+        destVertex.reserve(destinations.size());
+        for (const Destination& d : destinations)
+            destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
+
+        IndexedSet<false, Vertex> targets(Construct::Complete, ch.numVertices());
+        RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
+        const int samples = std::max(1, clp.value<int>("samples", 3));
+
+        std::cout << "READY" << std::endl;
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line.empty() || line == "quit") break;
+            std::istringstream q(line);
+            double lat, lon;
+            int departure, window, maxTime;
+            if (!(q >> lat >> lon >> departure >> window >> maxTime)) {
+                std::cout << "." << std::endl;  // malformed query → empty field
+                continue;
+            }
+            const Vertex source = Vertex(snap(lat, lon).first);
+            std::vector<std::vector<int>> minutes(destinations.size());
+            for (int s = 0; s < samples; ++s) {
+                const int dep = departure + (samples > 1 ? s * window / (samples - 1) : 0);
+                matrix.run(source, dep);
+                for (size_t j = 0; j < destVertex.size(); ++j) {
+                    const int arrival = matrix.getEarliestArrivalTime(destVertex[j]);
+                    if (arrival < never) minutes[j].push_back((arrival - dep) / 60);
+                }
+            }
+            for (size_t j = 0; j < destinations.size(); ++j) {
+                if (minutes[j].empty()) continue;
+                const int p50 = percentile(minutes[j], 50);
+                if (p50 <= maxTime) std::cout << destinations[j].name << " " << p50 << "\n";
+            }
+            std::cout << "." << std::endl;  // end-of-field marker (flushes)
+        }
+        return 0;
+    }
 
     // Matrix mode: every origin × every destination → CSV of percentile
     // travel times (minutes), departures sampled across a window. This is the
