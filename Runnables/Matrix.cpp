@@ -100,7 +100,10 @@ int main(int argc, char** argv) {
         for (const Destination& d : destinations)
             destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
 
-        IndexedSet<false, Vertex> targets(Construct::Complete, ch.numVertices());
+        // RPHAST: the PHAST sweep is over a target graph built from `targets`, so
+        // restricting to the queried destinations shrinks it from all GB vertices.
+        IndexedSet<false, Vertex> targets(ch.numVertices());
+        for (const Vertex v : destVertex) targets.insert(v);
         RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
         const int samples = std::max(1, clp.value<int>("samples", 3));
 
@@ -146,7 +149,10 @@ int main(int argc, char** argv) {
         for (const Destination& d : destinations)
             destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
 
-        IndexedSet<false, Vertex> targets(Construct::Complete, ch.numVertices());
+        // RPHAST: the PHAST sweep is over a target graph built from `targets`, so
+        // restricting to the queried destinations shrinks it from all GB vertices.
+        IndexedSet<false, Vertex> targets(ch.numVertices());
+        for (const Vertex v : destVertex) targets.insert(v);
         RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
 
         const int departure = clp.value<int>("departure", 8 * 3600);
