@@ -22,7 +22,7 @@ struct Place {
     double longitude;
 };
 
-// A points file is one `id,lat,lon` per line (no header) — the shape Matrix reads.
+// A points file is one "id,lat,lon" per line, no header.
 inline std::vector<Place> readPoints(const std::string& path) {
     std::vector<Place> points;
     std::ifstream in(path);
@@ -35,13 +35,11 @@ inline std::vector<Place> readPoints(const std::string& path) {
     return points;
 }
 
-// One-to-many travel time on a road contraction hierarchy: each origin to every
-// destination, snapped to the nearest road vertex. A road network is
-// time-independent (no timetable), so the single travel time fills all three
-// percentile columns — the same CSV `Matrix` emits, so the car/bike/walk modes
-// read through UltraClient exactly like transit. Args: `-graph` (the road graph
-// with coordinates, for snapping), `-ch` (its contraction hierarchy),
-// `-originsFile`, `-destsFile`, `-out`.
+// One-to-many travel time on a road contraction hierarchy: each origin to
+// every destination, snapped to the nearest road vertex. Road networks are
+// time-independent, so one travel time fills all three percentile columns of
+// the CSV that `Matrix` emits. Args: `-graph` (with coordinates, for
+// snapping), `-ch`, `-originsFile`, `-destsFile`, `-out`.
 int main(int argc, char** argv) {
     CommandLineParser clp(argc, argv);
     checkAsserts();
@@ -50,10 +48,8 @@ int main(int argc, char** argv) {
     CH::CH ch(clp.value<std::string>("ch"));
     CH::Query<> query(ch);
 
-    // A k-d tree over the road vertices snaps each point in O(log V) instead of
-    // the brute-force O(V); at GB scale (millions of vertices) that is the
-    // difference between an hours-long matrix and a seconds-long one. The CH
-    // preserves the graph's vertex ids, so a snap over `graph` indexes `ch`.
+    // Nearest-vertex snapping via a k-d tree; the CH preserves the graph's
+    // vertex ids, so a snap over `graph` indexes `ch`.
     std::vector<Geometry::Point> coordinates;
     coordinates.reserve(graph.numVertices());
     for (size_t v = 0; v < graph.numVertices(); ++v)
@@ -86,7 +82,7 @@ int main(int argc, char** argv) {
             double lat, lon;
             int maxTime;
             if (!(qline >> lat >> lon >> maxTime)) {
-                std::cout << "." << std::endl;  // malformed query → empty field
+                std::cout << "." << std::endl;  // malformed query: empty field
                 continue;
             }
             const Vertex source = snap(lat, lon);
@@ -118,7 +114,7 @@ int main(int argc, char** argv) {
             query.run(source, destVertex[j]);
             const int seconds = query.getDistance();
             if (seconds >= INFTY) {
-                out << ",,\n";  // unreachable → empty percentile cells (NaN)
+                out << ",,\n";  // unreachable: empty percentile cells
             } else {
                 const int minutes = (seconds + 30) / 60;  // nearest minute
                 out << minutes << "," << minutes << "," << minutes << "\n";

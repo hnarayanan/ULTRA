@@ -35,7 +35,7 @@ struct Destination {
     double longitude;
 };
 
-// A points file is one `id,lat,lon` per line (no header).
+// A points file is one "id,lat,lon" per line, no header.
 inline std::vector<Destination> readPoints(const std::string& path) {
     std::vector<Destination> points;
     std::ifstream in(path);
@@ -57,23 +57,21 @@ inline int percentile(std::vector<int>& xs, const double p) {
     return int(xs[lo] + (idx - lo) * (xs[hi] - xs[lo]) + 0.5);
 }
 
-// One-to-many UP-RAPTOR from one source (a stop id, or -lat/-lon snapped to the
-// nearest vertex): reachability bands over all stops, and — with -dests
-// "Name@lat,lon;..." — door-to-door travel time to each named destination.
+// One-to-many UP-RAPTOR travel times between coordinate sets, as percentiles
+// over departures sampled across a window.
 int main(int argc, char** argv) {
     CommandLineParser clp(argc, argv);
     pinThreadToCoreId(clp.value<int>("core", 1));
     checkAsserts();
 
     RAPTOR::Data raptorData(clp.value<std::string>("raptor"));
-    raptorData.useImplicitDepartureBufferTimes();
+    // -noBufferTimes: diagnostic switch, boards with zero interchange buffer.
+    if (!clp.isSet("noBufferTimes")) raptorData.useImplicitDepartureBufferTimes();
     raptorData.printInfo();
     const TransferGraph dijkstraGraph(clp.value<std::string>("dijkstra"));
     const CH::CH ch(clp.value<std::string>("ch"));
 
-    // Nearest network vertex to a coordinate, via a k-d tree over the graph's
-    // coordinates — O(log V) per snap instead of brute force, so a full
-    // 38k-destination matrix snaps in a blink rather than minutes.
+    // Nearest-vertex snapping via a k-d tree over the graph coordinates.
     std::vector<Geometry::Point> coordinates;
     coordinates.reserve(dijkstraGraph.numVertices());
     for (size_t v = 0; v < dijkstraGraph.numVertices(); ++v)
@@ -100,8 +98,7 @@ int main(int argc, char** argv) {
         for (const Destination& d : destinations)
             destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
 
-        // RPHAST: the PHAST sweep is over a target graph built from `targets`, so
-        // restricting to the queried destinations shrinks it from all GB vertices.
+        // Restricting the PHAST target graph to the queried destinations.
         IndexedSet<false, Vertex> targets(ch.numVertices());
         for (const Vertex v : destVertex) targets.insert(v);
         RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
@@ -115,7 +112,7 @@ int main(int argc, char** argv) {
             double lat, lon;
             int departure, window, maxTime;
             if (!(q >> lat >> lon >> departure >> window >> maxTime)) {
-                std::cout << "." << std::endl;  // malformed query → empty field
+                std::cout << "." << std::endl;  // malformed query: empty field
                 continue;
             }
             const Vertex source = Vertex(snap(lat, lon).first);
@@ -138,9 +135,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // Matrix mode: every origin × every destination → CSV of percentile
-    // travel times (minutes), departures sampled across a window. This is the
-    // seam the `commute-time-to-anchor` aggregator drives via UltraClient.
+    // Matrix mode: every origin x destination, written as CSV.
     if (clp.isSet("originsFile") && clp.isSet("destsFile")) {
         const std::vector<Destination> origins = readPoints(clp.value<std::string>("originsFile"));
         const std::vector<Destination> destinations = readPoints(clp.value<std::string>("destsFile"));
@@ -149,8 +144,7 @@ int main(int argc, char** argv) {
         for (const Destination& d : destinations)
             destVertex.push_back(Vertex(snap(d.latitude, d.longitude).first));
 
-        // RPHAST: the PHAST sweep is over a target graph built from `targets`, so
-        // restricting to the queried destinations shrinks it from all GB vertices.
+        // Restricting the PHAST target graph to the queried destinations.
         IndexedSet<false, Vertex> targets(ch.numVertices());
         for (const Vertex v : destVertex) targets.insert(v);
         RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> matrix(raptorData, dijkstraGraph, ch, targets, false, true);
@@ -175,7 +169,7 @@ int main(int argc, char** argv) {
             for (size_t j = 0; j < destinations.size(); ++j) {
                 out << origin.name << "," << destinations[j].name << ",";
                 if (minutes[j].empty()) {
-                    out << ",,\n";  // unreachable → empty percentile cells (NaN)
+                    out << ",,\n";  // unreachable: empty percentile cells
                 } else {
                     out << percentile(minutes[j], 25) << "," << percentile(minutes[j], 50)
                         << "," << percentile(minutes[j], 75) << "\n";

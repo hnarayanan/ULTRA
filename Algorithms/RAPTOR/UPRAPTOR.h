@@ -260,10 +260,19 @@ private:
         }
     }
 
+    // The implicit departure buffer must not delay the first boarding.
+    inline int earliestBoardingTime(const StopId stop) noexcept {
+        const int arrivalTime = previousRound()[stop].arrivalTime;
+        if (rounds.size() == 2 && data.implicitDepartureBufferTimes && arrivalTime < never) {
+            return arrivalTime - data.stopData[stop].minTransferTime;
+        }
+        return arrivalTime;
+    }
+
     inline void collectRoutesServingUpdatedStops() noexcept {
         for (const StopId stop : stopsUpdatedByTransfer) {
             Assert(data.isStop(stop), "Stop " << stop << " is out of range!");
-            const int arrivalTime = previousRound()[stop].arrivalTime;
+            const int arrivalTime = earliestBoardingTime(stop);
             Assert(arrivalTime < never, "Updated stop has arrival time = never!");
             for (const RouteSegment& route : data.routesContainingStop(stop)) {
                 Assert(data.isRoute(route.routeId), "Route " << route.routeId << " is out of range!");
@@ -290,12 +299,12 @@ private:
             const StopId* stops = data.stopArrayOfRoute(route);
             const StopEvent* trip = data.lastTripOfRoute(route);
             StopId stop = stops[stopIndex];
-            Assert(trip[stopIndex].departureTime >= previousRound()[stop].arrivalTime, "Cannot scan a route after the last trip has departed (Route: " << route << ", Stop: " << stop << ", StopIndex: " << stopIndex << ", Time: " << previousRound()[stop].arrivalTime << ", LastDeparture: " << trip[stopIndex].departureTime << ")!");
+            Assert(trip[stopIndex].departureTime >= earliestBoardingTime(stop), "Cannot scan a route after the last trip has departed (Route: " << route << ", Stop: " << stop << ", StopIndex: " << stopIndex << ", Time: " << earliestBoardingTime(stop) << ", LastDeparture: " << trip[stopIndex].departureTime << ")!");
 
             StopIndex parentIndex = stopIndex;
             const StopEvent* firstTrip = data.firstTripOfRoute(route);
             while (stopIndex < tripSize - 1) {
-                while ((trip > firstTrip) && ((trip - tripSize + stopIndex)->departureTime >= previousRound()[stop].arrivalTime)) {
+                while ((trip > firstTrip) && ((trip - tripSize + stopIndex)->departureTime >= earliestBoardingTime(stop))) {
                     trip -= tripSize;
                     parentIndex = stopIndex;
                 }
