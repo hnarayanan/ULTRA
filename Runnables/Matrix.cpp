@@ -48,7 +48,7 @@ inline std::vector<Destination> readPoints(const std::string& path) {
     return points;
 }
 
-// Linear-interpolated percentile over per-departure travel times (minutes).
+// Linear-interpolated percentile over per-departure travel times (seconds).
 inline int percentile(std::vector<int>& xs, const double p) {
     std::sort(xs.begin(), xs.end());
     const double idx = p / 100.0 * (xs.size() - 1);
@@ -66,7 +66,10 @@ int main(int argc, char** argv) {
 
     RAPTOR::Data raptorData(clp.value<std::string>("raptor"));
     // -noBufferTimes: diagnostic switch, boards with zero interchange buffer.
-    if (!clp.isSet("noBufferTimes")) raptorData.useImplicitDepartureBufferTimes();
+    if (clp.isSet("noBufferTimes")) {
+        for (const StopId stop : raptorData.stops()) raptorData.stopData[stop].minTransferTime = 0;
+    }
+    raptorData.useImplicitDepartureBufferTimes();
     raptorData.printInfo();
     const TransferGraph dijkstraGraph(clp.value<std::string>("dijkstra"));
     const CH::CH ch(clp.value<std::string>("ch"));
@@ -116,18 +119,18 @@ int main(int argc, char** argv) {
                 continue;
             }
             const Vertex source = Vertex(snap(lat, lon).first);
-            std::vector<std::vector<int>> minutes(destinations.size());
+            std::vector<std::vector<int>> seconds(destinations.size());
             for (int s = 0; s < samples; ++s) {
                 const int dep = departure + (samples > 1 ? s * window / (samples - 1) : 0);
                 matrix.run(source, dep);
                 for (size_t j = 0; j < destVertex.size(); ++j) {
                     const int arrival = matrix.getEarliestArrivalTime(destVertex[j]);
-                    if (arrival < never) minutes[j].push_back((arrival - dep) / 60);
+                    if (arrival < never) seconds[j].push_back(arrival - dep);
                 }
             }
             for (size_t j = 0; j < destinations.size(); ++j) {
-                if (minutes[j].empty()) continue;
-                const int p50 = percentile(minutes[j], 50);
+                if (seconds[j].empty()) continue;
+                const int p50 = (percentile(seconds[j], 50) + 30) / 60;
                 if (p50 <= maxTime) std::cout << destinations[j].name << " " << p50 << "\n";
             }
             std::cout << "." << std::endl;  // end-of-field marker (flushes)
@@ -157,22 +160,23 @@ int main(int argc, char** argv) {
         out << "from_id,to_id,travel_time_p25,travel_time_p50,travel_time_p75\n";
         for (const Destination& origin : origins) {
             const Vertex source = Vertex(snap(origin.latitude, origin.longitude).first);
-            std::vector<std::vector<int>> minutes(destinations.size());
+            std::vector<std::vector<int>> seconds(destinations.size());
             for (int s = 0; s < samples; ++s) {
                 const int dep = departure + (samples > 1 ? s * window / (samples - 1) : 0);
                 matrix.run(source, dep);
                 for (size_t j = 0; j < destVertex.size(); ++j) {
                     const int arrival = matrix.getEarliestArrivalTime(destVertex[j]);
-                    if (arrival < never) minutes[j].push_back((arrival - dep) / 60);
+                    if (arrival < never) seconds[j].push_back(arrival - dep);
                 }
             }
             for (size_t j = 0; j < destinations.size(); ++j) {
                 out << origin.name << "," << destinations[j].name << ",";
-                if (minutes[j].empty()) {
+                if (seconds[j].empty()) {
                     out << ",,\n";  // unreachable: empty percentile cells
                 } else {
-                    out << percentile(minutes[j], 25) << "," << percentile(minutes[j], 50)
-                        << "," << percentile(minutes[j], 75) << "\n";
+                    out << (percentile(seconds[j], 25) + 30) / 60 << ","
+                        << (percentile(seconds[j], 50) + 30) / 60 << ","
+                        << (percentile(seconds[j], 75) + 30) / 60 << "\n";
                 }
             }
         }
@@ -205,7 +209,7 @@ int main(int argc, char** argv) {
         std::cout << "Origin snapped to vertex " << source << " (" << km << " km away)" << std::endl;
     }
     const int departureTime = clp.value<int>("departure", 8 * 3600);
-    const size_t sample = clp.value<size_t>("sample", 25);
+    const size_t show = clp.value<size_t>("show", 25);
 
     Timer setupTimer;
     RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> algorithm(raptorData, dijkstraGraph, ch, targets, false, true);
@@ -252,8 +256,8 @@ int main(int argc, char** argv) {
     }
     std::cout << std::endl;
 
-    for (size_t i = 0; i < std::min(sample, reached.size()); ++i) {
-        if (i == 0) std::cout << "\nNearest " << std::min(sample, reached.size()) << " stops:" << std::endl;
+    for (size_t i = 0; i < std::min(show, reached.size()); ++i) {
+        if (i == 0) std::cout << "\nNearest " << std::min(show, reached.size()) << " stops:" << std::endl;
         std::cout << "  " << reached[i].first / 60 << " min\t" << raptorData.stopData[reached[i].second].name << std::endl;
     }
     return 0;
