@@ -194,13 +194,51 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Door-to-door needs every vertex queryable; stops-only suffices otherwise.
+    // Door-to-door needs every vertex queryable; stops-only suffices
+    // otherwise, and -journeys / -pairsFile report to the destination's
+    // nearest stop so they stay on the light target set.
+    const bool journeys = clp.isSet("journeys") || clp.isSet("pairsFile");
+    const bool stopsOnly = dests.empty() || journeys;
     IndexedSet<false, Vertex> targets =
-        dests.empty() ? IndexedSet<false, Vertex>(ch.numVertices())
-                      : IndexedSet<false, Vertex>(Construct::Complete, ch.numVertices());
-    if (dests.empty()) {
+        stopsOnly ? IndexedSet<false, Vertex>(ch.numVertices())
+                  : IndexedSet<false, Vertex>(Construct::Complete, ch.numVertices());
+    if (stopsOnly) {
         for (const StopId stop : raptorData.stops()) targets.insert(stop);
     }
+
+    // A stop-only k-d tree for -journeys destination snapping.
+    std::vector<Geometry::Point> stopPoints;
+    std::vector<StopId> stopIds;
+    for (const StopId stop : raptorData.stops()) {
+        stopPoints.push_back(raptorData.stopData[stop].coordinates);
+        stopIds.push_back(stop);
+    }
+    const CoordinateTree<> stopTree(stopPoints);
+    const auto snapStop = [&](const double lat, const double lon) -> std::pair<StopId, double> {
+        Geometry::Point q;
+        q.latitude = lat;
+        q.longitude = lon;
+        const size_t index = stopTree.getNearestNeighbor(q);
+        const double km = Geometry::geoDistanceInCM(q, stopPoints[index]) / 100000.0;
+        return {stopIds[index], km};
+    };
+
+    const auto printJourney = [&](const RAPTOR::Journey& journey) {
+        for (const RAPTOR::JourneyLeg& leg : journey) {
+            std::cout << "      " << hhmm(leg.departureTime) << "  ";
+            if (leg.usesRoute && leg.routeId != noRouteId) {
+                std::cout << raptorData.routeData[leg.routeId].name
+                          << "  " << raptorData.stopData[StopId(leg.from)].name
+                          << " -> " << raptorData.stopData[StopId(leg.to)].name
+                          << "  arr " << hhmm(leg.arrivalTime);
+            } else {
+                std::cout << "walk " << (leg.arrivalTime - leg.departureTime + 30) / 60 << " min";
+                if (size_t(leg.from) < raptorData.numberOfStops()) std::cout << "  from " << raptorData.stopData[StopId(leg.from)].name;
+                if (size_t(leg.to) < raptorData.numberOfStops()) std::cout << "  to " << raptorData.stopData[StopId(leg.to)].name;
+            }
+            std::cout << std::endl;
+        }
+    };
 
     int source = clp.value<int>("source", 0);
     if (clp.isSet("lat") && clp.isSet("lon")) {
@@ -215,6 +253,34 @@ int main(int argc, char** argv) {
     RAPTOR::UPRAPTOR<0, RAPTOR::NoProfiler> algorithm(raptorData, dijkstraGraph, ch, targets, false, true);
     const double setupMs = setupTimer.elapsedMilliseconds();
 
+    // -pairsFile: "id,olat,olon,dlat,dlon" per line. One target setup,
+    // one run per origin; per pair the time and legs to the destination's
+    // nearest stop, "PAIR <id>"-headed for machine reading.
+    if (clp.isSet("pairsFile")) {
+        std::ifstream in(clp.value<std::string>("pairsFile"));
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty()) continue;
+            const std::vector<std::string> f = String::split(line, ',');
+            const auto [ovtx, okm] = snap(std::stod(f[1]), std::stod(f[2]));
+            algorithm.run(Vertex(ovtx), departureTime);
+            const auto [dstop, dkm] = snapStop(std::stod(f[3]), std::stod(f[4]));
+            const int arrival = algorithm.getEarliestArrivalTime(Vertex(dstop));
+            std::cout << "PAIR " << f[0] << "  ";
+            if (arrival >= never) {
+                std::cout << "unreachable";
+            } else {
+                std::cout << (arrival - departureTime) / 60 << " min";
+            }
+            std::cout << "  to " << raptorData.stopData[dstop].name
+                      << "  (" << int(dkm * 1000) << " m from the point)" << std::endl;
+            if (arrival >= never) continue;
+            const std::vector<RAPTOR::Journey> options = algorithm.getJourneys(Vertex(dstop));
+            if (!options.empty()) printJourney(options.back());
+        }
+        return 0;
+    }
+
     Timer queryTimer;
     algorithm.run(Vertex(source), departureTime);
     const double queryMs = queryTimer.elapsedMilliseconds();
@@ -225,17 +291,36 @@ int main(int argc, char** argv) {
     std::cout << "Query: " << queryMs << " ms   (target setup, done once: " << setupMs << " ms)" << std::endl;
 
     if (!dests.empty()) {
-        std::cout << "\nDoor-to-door travel time:" << std::endl;
+        std::cout << (journeys ? "\nTravel time to the destination's nearest stop:"
+                               : "\nDoor-to-door travel time:") << std::endl;
         for (const Destination& dest : dests) {
-            const auto [vertex, km] = snap(dest.latitude, dest.longitude);
-            const int arrival = algorithm.getEarliestArrivalTime(Vertex(vertex));
+            Vertex target;
+            double km;
+            if (journeys) {
+                const auto [stop, stopKm] = snapStop(dest.latitude, dest.longitude);
+                target = Vertex(stop);
+                km = stopKm;
+            } else {
+                const auto [vertex, vertexKm] = snap(dest.latitude, dest.longitude);
+                target = Vertex(vertex);
+                km = vertexKm;
+            }
+            const int arrival = algorithm.getEarliestArrivalTime(target);
             std::cout << "  ";
             if (arrival >= never) {
                 std::cout << "unreachable  " << dest.name;
             } else {
                 std::cout << (arrival - departureTime) / 60 << " min\t" << dest.name;
             }
-            std::cout << "  (snapped " << int(km * 1000) << " m)" << std::endl;
+            if (journeys) {
+                std::cout << "  (to " << raptorData.stopData[StopId(target)].name
+                          << ", " << int(km * 1000) << " m from the point)" << std::endl;
+            } else {
+                std::cout << "  (snapped " << int(km * 1000) << " m)" << std::endl;
+            }
+            if (!journeys || arrival >= never) continue;
+            const std::vector<RAPTOR::Journey> options = algorithm.getJourneys(target);
+            if (!options.empty()) printJourney(options.back());
         }
     }
 
